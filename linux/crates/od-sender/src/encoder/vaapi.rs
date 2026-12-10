@@ -100,6 +100,26 @@ impl HwFrames {
         Ok(me)
     }
 
+    /// Take over `frames`, a reference to an initialized VA-API surface pool
+    /// made elsewhere (a filter's output); keeps its device alive too.
+    pub fn from_frames_ref(frames: *mut ffi::AVBufferRef) -> Result<Self> {
+        if frames.is_null() {
+            bail!("no VA-API surface pool");
+        }
+        // SAFETY: `frames` is a valid reference whose data is an
+        // AVHWFramesContext; its device_ref outlives it, and we take our own.
+        let device = unsafe {
+            let ctx = (*frames).data as *const ffi::AVHWFramesContext;
+            ffi::av_buffer_ref((*ctx).device_ref)
+        };
+        Ok(Self { device, frames })
+    }
+
+    /// The pool itself, borrowed, for APIs that take their own reference.
+    pub fn frames_ptr(&self) -> *mut ffi::AVBufferRef {
+        self.frames
+    }
+
     /// A new reference to the surface pool, for `AVCodecContext.hw_frames_ctx`
     /// (the codec context takes ownership of it).
     pub fn new_ref(&self) -> Result<*mut ffi::AVBufferRef> {

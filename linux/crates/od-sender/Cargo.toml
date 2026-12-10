@@ -17,6 +17,11 @@ kde = ["pipewire"]
 # GNOME (Mutter): virtual monitor and input over Mutter's ScreenCast and
 # RemoteDesktop D-Bus APIs, frames over PipeWire.
 gnome = ["pipewire", "dep:zbus", "dep:async-io", "dep:futures-lite"]
+# VA-API zero-copy: capture into GPU surfaces (dmabuf), convert to NV12 on
+# the GPU (scale_vaapi) and encode there, with no CPU copy or conversion.
+# Links libavfilter. Off by default: the static FFmpeg of the release
+# tarballs is built without it (packaging/ffmpeg/build-static.sh).
+zerocopy = ["ffmpeg-next/filter"]
 
 [dependencies]
 opendisplay-proto = { workspace = true }

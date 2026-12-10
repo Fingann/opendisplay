@@ -3,8 +3,8 @@
 
 pub mod capture;
 pub mod cursor;
-pub mod dmabuf;
 pub mod display;
+pub mod dmabuf;
 pub mod input;
 pub mod registry;
 pub mod screencopy;

@@ -85,6 +85,10 @@ pub enum Dev {
         /// (needs --output).
         #[arg(long)]
         dmabuf: bool,
+        /// With --dmabuf: also convert to NV12 on the GPU and encode each
+        /// frame (zerocopy builds).
+        #[arg(long, requires = "dmabuf")]
+        encode: bool,
     },
     /// Follow the pointer cursor of an existing output through the
     /// ext-image-copy-capture cursor session (the cursor side channel's
@@ -259,16 +263,18 @@ pub fn run(cmd: Dev) -> Result<()> {
         Dev::CaptureTest {
             output,
             seconds,
-            cursor,
             save,
-            capture,
             dmabuf: true,
+            encode,
+            ..
         } => {
             let output = output.context("--dmabuf needs --output")?;
             let n = crate::wayland::dmabuf::capture_test(
                 &output,
                 Duration::from_secs_f64(seconds),
                 None,
+                encode,
+                save.as_deref(),
             )?;
             info!("{n} frames captured");
             Ok(())
@@ -280,6 +286,7 @@ pub fn run(cmd: Dev) -> Result<()> {
             save,
             capture,
             dmabuf: false,
+            ..
         } => capture_test(output, seconds, cursor, save, capture),
         Dev::CursorTest {
             output,

@@ -16,7 +16,9 @@
 //! encode is what moves off the CPU.
 
 mod convert;
-mod ffmpeg;
+pub(crate) mod ffmpeg;
+#[cfg(feature = "zerocopy")]
+pub(crate) mod gpu_convert;
 mod openh264;
 mod stage;
 mod v4l2;

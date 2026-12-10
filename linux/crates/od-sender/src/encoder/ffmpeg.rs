@@ -76,6 +76,32 @@ impl FfmpegEncoder {
         Self::open(Kind::Vaapi, Some(hw), width, height, s)
     }
 
+    /// `h264_vaapi` on the surfaces of `frames` (NV12 VA-API surfaces made
+    /// elsewhere, e.g. by the GPU colour conversion).
+    pub fn new_vaapi_frames(
+        frames: HwFrames,
+        width: u32,
+        height: u32,
+        s: EncoderSettings,
+    ) -> Result<Self> {
+        init();
+        if ff::encoder::find_by_name("h264_vaapi").is_none() {
+            bail!("this FFmpeg build has no h264_vaapi");
+        }
+        Self::open(Kind::Vaapi, Some(frames), width, height, s)
+    }
+
+    /// Encode a VA-API surface of the encoder's own pool as is.
+    pub fn encode_surface(
+        &mut self,
+        surface: &mut ff::frame::Video,
+        force_idr: bool,
+        captured_at: Instant,
+    ) -> Result<Vec<Encoded>> {
+        let t0 = Instant::now();
+        self.submit(surface, force_idr, captured_at, t0)
+    }
+
     fn open(
         kind: Kind,
         hw: Option<HwFrames>,

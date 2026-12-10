@@ -129,7 +129,13 @@ fn wrap(
 /// Capture `output_name` for `duration` into exported VA-API surfaces and
 /// report the frame timing. The surfaces are allocated on `node`, or the
 /// first render node.
-pub fn capture_test(output_name: &str, duration: Duration, node: Option<&Path>) -> Result<u64> {
+pub fn capture_test(
+    output_name: &str,
+    duration: Duration,
+    node: Option<&Path>,
+    encode: bool,
+    save: Option<&Path>,
+) -> Result<u64> {
     let conn = Connection::connect_to_env().context("connecting to Wayland")?;
     let mut queue = conn.new_event_queue::<State>();
     let qh = queue.handle();
@@ -137,9 +143,18 @@ pub fn capture_test(output_name: &str, duration: Duration, node: Option<&Path>) 
     let mut st = State::default();
     queue.roundtrip(&mut st)?;
     queue.roundtrip(&mut st)?;
-    let source_mgr = st.source_mgr.clone().context("no ext_output_image_capture_source_manager_v1")?;
-    let capture_mgr = st.capture_mgr.clone().context("no ext_image_copy_capture_manager_v1")?;
-    let dmabuf = st.dmabuf.clone().context("compositor lacks zwp_linux_dmabuf_v1 v3+")?;
+    let source_mgr = st
+        .source_mgr
+        .clone()
+        .context("no ext_output_image_capture_source_manager_v1")?;
+    let capture_mgr = st
+        .capture_mgr
+        .clone()
+        .context("no ext_image_copy_capture_manager_v1")?;
+    let dmabuf = st
+        .dmabuf
+        .clone()
+        .context("compositor lacks zwp_linux_dmabuf_v1 v3+")?;
     let output = st
         .outputs
         .values()
@@ -177,16 +192,54 @@ pub fn capture_test(output_name: &str, duration: Duration, node: Option<&Path>) 
 
     let node = match node {
         Some(n) => n.to_path_buf(),
-        None => render_nodes().into_iter().next().context("no DRM render node")?,
+        None => render_nodes()
+            .into_iter()
+            .next()
+            .context("no DRM render node")?,
     };
     let bgrx = ff::format::Pixel::from(ff::ffi::AVPixelFormat::AV_PIX_FMT_BGR0);
     let frames = HwFrames::new(&node, width, height, bgrx)?;
     let mut targets = Vec::with_capacity(SURFACES);
     for _ in 0..SURFACES {
         let surface = ExportedSurface::new(frames.surface()?)?;
-        targets.push(wrap(&dmabuf, &qh, surface, width, height, &st.session.dmabuf_formats)?);
+        targets.push(wrap(
+            &dmabuf,
+            &qh,
+            surface,
+            width,
+            height,
+            &st.session.dmabuf_formats,
+        )?);
     }
     queue.roundtrip(&mut st)?;
+
+    // With `encode`: convert each captured surface to NV12 on the GPU and
+    // encode it, as the zero-copy pipeline would.
+    #[cfg(feature = "zerocopy")]
+    let mut pipeline = if encode {
+        let mut conv = crate::encoder::gpu_convert::GpuConvert::new(&frames, width, height)?;
+        let enc = crate::encoder::ffmpeg::FfmpegEncoder::new_vaapi_frames(
+            conv.output_frames()?,
+            width,
+            height,
+            crate::encoder::EncoderSettings {
+                backend: crate::encoder::Backend::Vaapi,
+                bitrate_bps: 20_000_000,
+                max_fps: 60.0,
+                threads: 1,
+            },
+        )?;
+        Some((conv, enc))
+    } else {
+        None
+    };
+    #[cfg(not(feature = "zerocopy"))]
+    if encode {
+        bail!("--encode needs a build with the zerocopy feature");
+    }
+    let mut work_ms: Vec<f64> = Vec::new();
+    let mut bytes = 0usize;
+    let mut stream: Vec<u8> = Vec::new();
 
     let start = Instant::now();
     let mut next = 0;
@@ -212,13 +265,28 @@ pub fn capture_test(output_name: &str, duration: Duration, node: Option<&Path>) 
         frame.destroy();
         if let Some(reason) = st.failed.take() {
             warn!("frame failed: {reason:?}");
-            if matches!(reason, WEnum::Value(ext_image_copy_capture_frame_v1::FailureReason::BufferConstraints)) {
+            if matches!(
+                reason,
+                WEnum::Value(ext_image_copy_capture_frame_v1::FailureReason::BufferConstraints)
+            ) {
                 bail!("the compositor rejected the dmabuf");
             }
             continue;
         }
         if !st.ready {
             break;
+        }
+        let now = Instant::now();
+        #[cfg(feature = "zerocopy")]
+        if let Some((conv, enc)) = pipeline.as_mut() {
+            let mut nv12 = conv.convert(targets[next].surface.surface())?;
+            for e in enc.encode_surface(&mut nv12, n == 0, now)? {
+                bytes += e.unit.annexb.len();
+                if save.is_some() {
+                    stream.extend_from_slice(&e.unit.annexb);
+                }
+            }
+            work_ms.push(now.elapsed().as_secs_f64() * 1000.0);
         }
         let now = Instant::now();
         if n > 0 {
@@ -232,10 +300,20 @@ pub fn capture_test(output_name: &str, duration: Duration, node: Option<&Path>) 
     session.destroy();
     source.destroy();
     drop(targets);
+    if let Some(path) = save {
+        std::fs::write(path, &stream)?;
+        info!(
+            "wrote {} bytes of H.264 to {}",
+            stream.len(),
+            path.display()
+        );
+    }
     let _ = queue.roundtrip(&mut st);
     let pct = |v: &mut Vec<f64>, p: f64| {
         v.sort_by(f64::total_cmp);
-        v.get(((v.len() as f64 * p) as usize).min(v.len().saturating_sub(1))).copied().unwrap_or(0.0)
+        v.get(((v.len() as f64 * p) as usize).min(v.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or(0.0)
     };
     if n > 1 {
         info!(
@@ -246,6 +324,14 @@ pub fn capture_test(output_name: &str, duration: Duration, node: Option<&Path>) 
             pct(&mut intervals_ms, 0.0),
             pct(&mut copy_ms, 0.5),
         );
+        if !work_ms.is_empty() {
+            info!(
+                "GPU convert+encode p50 {:.1} ms, p95 {:.1} ms; {:.1} Mbit/s",
+                pct(&mut work_ms, 0.5),
+                pct(&mut work_ms, 0.95),
+                bytes as f64 * 8.0 / start.elapsed().as_secs_f64() / 1e6
+            );
+        }
     }
     Ok(n)
 }
