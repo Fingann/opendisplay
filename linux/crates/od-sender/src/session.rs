@@ -499,7 +499,14 @@ fn build(
             }
         }
     }
-    display.start_capture(CaptureOptions { cursor: painted }, pipe.sink())?;
+    let dmabuf = cfg!(feature = "zerocopy") && opts.encoder == crate::encoder::Backend::Vaapi;
+    display.start_capture(
+        CaptureOptions {
+            cursor: painted,
+            dmabuf,
+        },
+        pipe.sink(),
+    )?;
     let input = match display.input() {
         Ok(i) => Some(i),
         Err(e) => {

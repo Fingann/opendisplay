@@ -97,6 +97,20 @@ pub struct Encoder {
     backend: Backend,
     width: u32,
     height: u32,
+    #[cfg(feature = "zerocopy")]
+    settings: EncoderSettings,
+    /// VA-API zero-copy: GPU colour conversion and an encoder on its output,
+    /// built for the first GPU frame and rebuilt when capture reallocates.
+    #[cfg(feature = "zerocopy")]
+    zero_copy: Option<ZeroCopy>,
+}
+
+#[cfg(feature = "zerocopy")]
+struct ZeroCopy {
+    /// The capture pool the conversion reads from (its data pointer).
+    source: usize,
+    convert: gpu_convert::GpuConvert,
+    encoder: ffmpeg::FfmpegEncoder,
 }
 
 impl Encoder {
@@ -143,6 +157,10 @@ impl Encoder {
                         backend: b,
                         width,
                         height,
+                        #[cfg(feature = "zerocopy")]
+                        settings: s,
+                        #[cfg(feature = "zerocopy")]
+                        zero_copy: None,
                     });
                 }
                 Err(e) => {
@@ -207,6 +225,33 @@ impl Encoder {
             ) => e.encode(pixels, *stride, *format, force_idr, frame.captured_at),
             (FrameBuf::Yuv(y), Imp::Ffmpeg(e)) => e.encode_yuv(y, force_idr, frame.captured_at),
             (FrameBuf::Yuv(_), _) => bail!("{} takes RGB frames only", self.label()),
+            #[cfg(feature = "zerocopy")]
+            (FrameBuf::Dmabuf { frame: gpu, .. }, Imp::Ffmpeg(_))
+                if self.backend == Backend::Vaapi =>
+            {
+                let started = Instant::now();
+                let key = gpu.pool().frames_ptr() as usize;
+                if self.zero_copy.as_ref().is_none_or(|z| z.source != key) {
+                    let mut convert =
+                        gpu_convert::GpuConvert::new(gpu.pool(), self.width, self.height)?;
+                    let encoder = ffmpeg::FfmpegEncoder::new_vaapi_frames(
+                        convert.output_frames()?,
+                        self.width,
+                        self.height,
+                        self.settings,
+                    )?;
+                    info!("encoder: zero-copy (GPU capture, colour conversion and encode)");
+                    self.zero_copy = Some(ZeroCopy {
+                        source: key,
+                        convert,
+                        encoder,
+                    });
+                }
+                let z = self.zero_copy.as_mut().expect("built above");
+                let mut nv12 = z.convert.convert(gpu.surface())?;
+                z.encoder
+                    .encode_surface(&mut nv12, force_idr, frame.captured_at, started)
+            }
             (FrameBuf::Dmabuf { .. }, _) => bail!("{} cannot encode dmabuf frames", self.label()),
         }
     }

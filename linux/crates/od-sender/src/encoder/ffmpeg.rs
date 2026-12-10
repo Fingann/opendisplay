@@ -78,6 +78,7 @@ impl FfmpegEncoder {
 
     /// `h264_vaapi` on the surfaces of `frames` (NV12 VA-API surfaces made
     /// elsewhere, e.g. by the GPU colour conversion).
+    #[cfg(feature = "zerocopy")]
     pub fn new_vaapi_frames(
         frames: HwFrames,
         width: u32,
@@ -92,14 +93,16 @@ impl FfmpegEncoder {
     }
 
     /// Encode a VA-API surface of the encoder's own pool as is.
+    /// `started`: when work on the frame began, for `encode_ms`.
+    #[cfg(feature = "zerocopy")]
     pub fn encode_surface(
         &mut self,
         surface: &mut ff::frame::Video,
         force_idr: bool,
         captured_at: Instant,
+        started: Instant,
     ) -> Result<Vec<Encoded>> {
-        let t0 = Instant::now();
-        self.submit(surface, force_idr, captured_at, t0)
+        self.submit(surface, force_idr, captured_at, started)
     }
 
     fn open(

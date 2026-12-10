@@ -268,6 +268,9 @@ pub trait Backend: Send {
 pub struct CaptureOptions {
     /// Paint the cursor into the frames.
     pub cursor: bool,
+    /// Capture into GPU surfaces for the zero-copy VA-API encoder where the
+    /// compositor can ([`FrameBuf::Dmabuf`]); shm otherwise.
+    pub dmabuf: bool,
 }
 
 /// One virtual display. Capture always stops before the output is
@@ -373,15 +376,19 @@ pub enum FrameBuf {
     /// Already converted to the encoder's 4:2:0 format by the convert stage
     /// ([`crate::encoder::ConvertStage`]).
     Yuv(crate::encoder::YuvFrame),
-    /// GPU buffer for zero-copy hardware encode; not produced yet (VA-API).
-    #[allow(dead_code)]
-    Dmabuf { width: u32, height: u32 },
+    /// A VA-API surface the compositor wrote the frame into (zero-copy).
+    Dmabuf {
+        width: u32,
+        height: u32,
+        #[cfg_attr(not(feature = "zerocopy"), allow(dead_code))]
+        frame: crate::encoder::vaapi::GpuFrame,
+    },
 }
 
 impl Frame {
     pub fn dimensions(&self) -> (u32, u32) {
         match self.buf {
-            FrameBuf::Cpu { width, height, .. } | FrameBuf::Dmabuf { width, height } => {
+            FrameBuf::Cpu { width, height, .. } | FrameBuf::Dmabuf { width, height, .. } => {
                 (width, height)
             }
             FrameBuf::Yuv(ref y) => y.dimensions(),

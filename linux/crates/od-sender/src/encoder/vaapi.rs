@@ -47,6 +47,10 @@ pub struct HwFrames {
 // used from the thread that owns the encoder at a time; nothing here is
 // tied to the thread that created it.
 unsafe impl Send for HwFrames {}
+// SAFETY: shared use is the capture thread taking surfaces while the encode
+// thread reads the pool's pointer: taking a surface goes through FFmpeg's
+// thread-safe buffer pool, and nothing mutates the pool after init.
+unsafe impl Sync for HwFrames {}
 
 fn check(ret: i32, what: &str) -> Result<()> {
     if ret < 0 {
@@ -102,6 +106,7 @@ impl HwFrames {
 
     /// Take over `frames`, a reference to an initialized VA-API surface pool
     /// made elsewhere (a filter's output); keeps its device alive too.
+    #[cfg(feature = "zerocopy")]
     pub fn from_frames_ref(frames: *mut ffi::AVBufferRef) -> Result<Self> {
         if frames.is_null() {
             bail!("no VA-API surface pool");
@@ -115,7 +120,17 @@ impl HwFrames {
         Ok(Self { device, frames })
     }
 
+    /// The surfaces' size.
+    pub fn size(&self) -> (u32, u32) {
+        // SAFETY: `frames` is a valid, initialized frames context.
+        unsafe {
+            let ctx = (*self.frames).data as *const ffi::AVHWFramesContext;
+            ((*ctx).width as u32, (*ctx).height as u32)
+        }
+    }
+
     /// The pool itself, borrowed, for APIs that take their own reference.
+    #[cfg(feature = "zerocopy")]
     pub fn frames_ptr(&self) -> *mut ffi::AVBufferRef {
         self.frames
     }
@@ -215,5 +230,57 @@ impl ExportedSurface {
         // SAFETY: a DRM PRIME frame's data[0] is its descriptor, alive as
         // long as the frame.
         unsafe { &*((*self.drm.as_ptr()).data[0] as *const ffi::AVDRMFrameDescriptor) }
+    }
+}
+
+/// A frame the compositor wrote into a VA-API surface (zero-copy capture),
+/// lent to the encoder. Capture does not reuse the surface until this drops.
+// Read only by the zero-copy encoder (zerocopy builds); without it nothing
+// asks for dmabuf capture.
+#[cfg_attr(not(feature = "zerocopy"), allow(dead_code))]
+pub struct GpuFrame {
+    surface: ff::frame::Video,
+    pool: std::sync::Arc<HwFrames>,
+    busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+// SAFETY: as for ExportedSurface.
+unsafe impl Send for GpuFrame {}
+
+#[cfg_attr(not(feature = "zerocopy"), allow(dead_code))]
+impl GpuFrame {
+    /// Lend `surface` (of `pool`); `busy` is set until the frame drops.
+    pub fn lend(
+        surface: &ff::frame::Video,
+        pool: std::sync::Arc<HwFrames>,
+        busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<Self> {
+        let mut r = ff::frame::Video::empty();
+        // SAFETY: a new reference to a valid frame's buffers.
+        check(
+            unsafe { ffi::av_frame_ref(r.as_mut_ptr(), surface.as_ptr()) },
+            "av_frame_ref",
+        )?;
+        busy.store(true, std::sync::atomic::Ordering::Release);
+        Ok(Self {
+            surface: r,
+            pool,
+            busy,
+        })
+    }
+
+    pub fn surface(&self) -> &ff::frame::Video {
+        &self.surface
+    }
+
+    /// The pool the surface belongs to (BGRX, the capture size).
+    pub fn pool(&self) -> &std::sync::Arc<HwFrames> {
+        &self.pool
+    }
+}
+
+impl Drop for GpuFrame {
+    fn drop(&mut self) {
+        self.busy.store(false, std::sync::atomic::Ordering::Release);
     }
 }

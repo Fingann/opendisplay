@@ -272,7 +272,6 @@ pub fn run(cmd: Dev) -> Result<()> {
             let n = crate::wayland::dmabuf::capture_test(
                 &output,
                 Duration::from_secs_f64(seconds),
-                None,
                 encode,
                 save.as_deref(),
             )?;
@@ -858,7 +857,10 @@ fn smoke_capture(
 ) -> Result<()> {
     let (tx, rx) = std::sync::mpsc::sync_channel::<CaptureEvent>(2);
     vd.start_capture(
-        CaptureOptions { cursor: true },
+        CaptureOptions {
+            cursor: true,
+            dmabuf: false,
+        },
         Box::new(move |ev| {
             let _ = tx.try_send(ev);
         }),

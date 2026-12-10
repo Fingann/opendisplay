@@ -10,9 +10,6 @@ use ffmpeg_next as ff;
 
 use super::vaapi::HwFrames;
 
-/// The `scale_vaapi` settings: NV12, BT.709 matrix, limited range.
-const CONVERT: &str = "scale_vaapi=format=nv12:out_color_matrix=bt709:out_range=tv";
-
 pub struct GpuConvert {
     graph: ff::filter::Graph,
 }
@@ -28,8 +25,14 @@ fn check(ret: i32, what: &str) -> Result<()> {
 }
 
 impl GpuConvert {
-    /// Convert surfaces of `input` (BGRX, `width`x`height`).
-    pub fn new(input: &HwFrames, width: u32, height: u32) -> Result<Self> {
+    /// Convert surfaces of `input` (BGRX) to `out_width`x`out_height` NV12
+    /// (the encoder's even size; the same as the input but for an odd edge).
+    pub fn new(input: &HwFrames, out_width: u32, out_height: u32) -> Result<Self> {
+        let (width, height) = input.size();
+        // NV12, BT.709 matrix, limited range: what the stream's VUI announces.
+        let convert = format!(
+            "scale_vaapi=w={out_width}:h={out_height}:format=nv12:out_color_matrix=bt709:out_range=tv"
+        );
         let mut graph = ff::filter::Graph::new();
         let buffer = ff::filter::find("buffer").context("libavfilter has no buffer source")?;
         let sink = ff::filter::find("buffersink").context("libavfilter has no buffer sink")?;
@@ -73,8 +76,8 @@ impl GpuConvert {
         graph
             .output("in", 0)?
             .input("out", 0)?
-            .parse(CONVERT)
-            .with_context(|| format!("{CONVERT} (is scale_vaapi in this FFmpeg?)"))?;
+            .parse(&convert)
+            .with_context(|| format!("{convert} (is scale_vaapi in this FFmpeg?)"))?;
         graph
             .validate()
             .context("configuring the GPU colour conversion")?;

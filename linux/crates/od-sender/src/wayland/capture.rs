@@ -285,6 +285,32 @@ impl CaptureThread {
                 // that capture is gone, so it rebuilds instead of idling.
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut warned_format = false;
+                    let forever = Duration::from_secs(u64::MAX / 4);
+                    if opts.dmabuf && path == CapturePath::Ext {
+                        let r = super::dmabuf::capture_dmabuf(
+                            &output,
+                            opts.cursor,
+                            forever,
+                            thread_stop.clone(),
+                            |f| {
+                                sink(CaptureEvent::Frame(Frame {
+                                    captured_at: f.ready_at,
+                                    presentation_ns: None,
+                                    buf: FrameBuf::Dmabuf {
+                                        width: f.width,
+                                        height: f.height,
+                                        frame: f.frame,
+                                    },
+                                }))
+                            },
+                        );
+                        match r {
+                            Err(e) if e.is::<super::dmabuf::Unsupported>() => {
+                                info!("zero-copy capture unavailable ({e:#}); capturing into shm");
+                            }
+                            other => return other,
+                        }
+                    }
                     let on_frame = |info: &FrameInfo, lease: Lease| {
                         if !warned_format && !is_known_format(info.format) {
                             warn!(
@@ -305,7 +331,6 @@ impl CaptureThread {
                             },
                         }));
                     };
-                    let forever = Duration::from_secs(u64::MAX / 4);
                     match path {
                         CapturePath::Ext => capture_shm(
                             Some(&output),
