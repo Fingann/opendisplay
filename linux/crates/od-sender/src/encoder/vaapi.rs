@@ -111,6 +111,17 @@ impl HwFrames {
         Ok(r)
     }
 
+    /// A free surface from the pool; it returns to the pool when dropped.
+    pub fn surface(&self) -> Result<ff::frame::Video> {
+        let mut hw = ff::frame::Video::empty();
+        // SAFETY: `hw` is an empty frame we own; `frames` is initialized.
+        check(
+            unsafe { ffi::av_hwframe_get_buffer(self.frames, hw.as_mut_ptr(), 0) },
+            "no free VA-API surface",
+        )?;
+        Ok(hw)
+    }
+
     /// Copy a CPU frame into a free surface; the result carries the source
     /// frame's properties (colour description).
     pub fn upload(&self, sw: &ff::frame::Video) -> Result<ff::frame::Video> {
@@ -142,5 +153,47 @@ impl Drop for HwFrames {
             ffi::av_buffer_unref(&mut self.frames);
             ffi::av_buffer_unref(&mut self.device);
         }
+    }
+}
+
+/// A VA-API surface exported as a dmabuf (DRM PRIME) the compositor can
+/// write into. The dmabuf fds stay open as long as this lives.
+pub struct ExportedSurface {
+    surface: ff::frame::Video,
+    drm: ff::frame::Video,
+}
+
+// SAFETY: as for HwFrames; the frames are reference-counted FFmpeg objects.
+unsafe impl Send for ExportedSurface {}
+
+impl ExportedSurface {
+    pub fn new(surface: ff::frame::Video) -> Result<Self> {
+        let mut drm = ff::frame::Video::empty();
+        // SAFETY: `drm` is an empty frame we own; mapping fills it with an
+        // AVDRMFrameDescriptor in data[0] that references `surface`.
+        unsafe {
+            (*drm.as_mut_ptr()).format = ffi::AVPixelFormat::AV_PIX_FMT_DRM_PRIME as i32;
+            check(
+                ffi::av_hwframe_map(
+                    drm.as_mut_ptr(),
+                    surface.as_ptr(),
+                    (ffi::AV_HWFRAME_MAP_READ as i32) | (ffi::AV_HWFRAME_MAP_WRITE as i32),
+                ),
+                "exporting a VA-API surface as a dmabuf",
+            )?;
+        }
+        Ok(Self { surface, drm })
+    }
+
+    /// The surface, for the encoder.
+    pub fn surface(&self) -> &ff::frame::Video {
+        &self.surface
+    }
+
+    /// Objects (fds, modifiers) and layers (DRM fourcc, planes).
+    pub fn descriptor(&self) -> &ffi::AVDRMFrameDescriptor {
+        // SAFETY: a DRM PRIME frame's data[0] is its descriptor, alive as
+        // long as the frame.
+        unsafe { &*((*self.drm.as_ptr()).data[0] as *const ffi::AVDRMFrameDescriptor) }
     }
 }

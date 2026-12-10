@@ -81,6 +81,10 @@ pub enum Dev {
         /// Capture protocol (wlr needs --output).
         #[arg(long, value_enum, default_value_t = crate::backend::capture::CaptureChoice::Ext)]
         capture: crate::backend::capture::CaptureChoice,
+        /// Capture into VA-API surfaces exported as dmabufs instead of shm
+        /// (needs --output).
+        #[arg(long)]
+        dmabuf: bool,
     },
     /// Follow the pointer cursor of an existing output through the
     /// ext-image-copy-capture cursor session (the cursor side channel's
@@ -258,6 +262,24 @@ pub fn run(cmd: Dev) -> Result<()> {
             cursor,
             save,
             capture,
+            dmabuf: true,
+        } => {
+            let output = output.context("--dmabuf needs --output")?;
+            let n = crate::wayland::dmabuf::capture_test(
+                &output,
+                Duration::from_secs_f64(seconds),
+                None,
+            )?;
+            info!("{n} frames captured");
+            Ok(())
+        }
+        Dev::CaptureTest {
+            output,
+            seconds,
+            cursor,
+            save,
+            capture,
+            dmabuf: false,
         } => capture_test(output, seconds, cursor, save, capture),
         Dev::CursorTest {
             output,

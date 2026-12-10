@@ -20,7 +20,7 @@ mod ffmpeg;
 mod openh264;
 mod stage;
 mod v4l2;
-mod vaapi;
+pub(crate) mod vaapi;
 
 pub use stage::{ConvertStage, MIN_STAGE_WIDTH, YuvFrame};
 
